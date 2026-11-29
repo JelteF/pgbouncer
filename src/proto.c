@@ -814,6 +814,23 @@ bool send_startup_message(PgSocket *server)
 		}
 	}
 
+	/*
+	 * Ask the server to tell us when it wants us to disconnect, so that we
+	 * can replace the connection when no client is using it. Servers that
+	 * don't know this protocol extension tell us so using
+	 * NegotiateProtocolVersion and simply never send GoAway.
+	 *
+	 * Like libpq we only request protocol extensions together with
+	 * protocol version 3.2 or higher. A server that cannot handle a
+	 * request for an unknown protocol extension cannot handle a request
+	 * for 3.2 either, so server_max_protocol_version protects against
+	 * both.
+	 */
+	if (server->protocol_version >= PKT_STARTUP_V3_2) {
+		pktbuf_put_string(pkt, "_pq_.goaway");
+		pktbuf_put_string(pkt, "1");
+	}
+
 	pktbuf_put_string(pkt, "user");
 	pktbuf_put_string(pkt, username);
 	pktbuf_put_string(pkt, "");	/* terminator required in StartupMessage */

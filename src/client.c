@@ -1044,6 +1044,13 @@ static bool decide_startup_pool(PgSocket *client, PktHdr *pkt)
 			appname_found = true;
 		} else if (strcmp(key, "replication") == 0) {
 			/* do nothing, already checked in the previous loop */
+		} else if (strcmp(key, "_pq_.goaway") == 0) {
+			if (strcmp(val, "1") != 0) {
+				disconnect_client(client, true, "invalid value for protocol option \"%s\": \"%s\"", key, val);
+				goto fail;
+			}
+			slog_debug(client, "client requested GoAway messages");
+			client->goaway_negotiated = true;
 		} else if (strncmp("_pq_.", key, 5) == 0) {
 			slog_debug(client, "ignoring protocol extension parameter: %s=%s", key, val);
 			unsupported_protocol_extensions_count++;

@@ -132,6 +132,9 @@ void pktbuf_write_ExtQuery(PktBuf *buf, const char *query, int nargs, ...);
 #define pktbuf_write_ParseComplete(buf) \
 	pktbuf_write_generic(buf, PqMsg_ParseComplete, "")
 
+#define pktbuf_write_GoAway(buf) \
+	pktbuf_write_generic(buf, PqMsg_GoAway, "")
+
 #define pktbuf_write_DescribeStmt(buf, stmt) \
 	pktbuf_write_generic(buf, PqMsg_Describe, "cs", 'S', stmt)
 
@@ -179,6 +182,9 @@ void pktbuf_write_ExtQuery(PktBuf *buf, const char *query, int nargs, ...);
 #define SEND_ReadyForQuery(res, sk) \
 	SEND_wrap(8, pktbuf_write_ReadyForQuery, res, sk)
 
+#define SEND_GoAway(res, sk) \
+	SEND_wrap(5, pktbuf_write_GoAway, res, sk)
+
 #define SEND_CancelRequest(res, sk, key_sk) \
 	SEND_wrap(8 + MAX_BACKENDKEY_LEN, pktbuf_write_CancelRequest, res, sk, key_sk)
 
@@ -218,5 +224,8 @@ void pktbuf_write_ExtQuery(PktBuf *buf, const char *query, int nargs, ...);
 
 #define QUEUE_CloseComplete(res, source, target) \
 	QUEUE_wrap(5, pktbuf_write_CloseComplete, res, source, target)
+
+#define QUEUE_GoAway(res, source, target) \
+	QUEUE_wrap(5, pktbuf_write_GoAway, res, source, target)
 
 void pktbuf_cleanup(void);

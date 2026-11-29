@@ -735,6 +735,8 @@ struct PgSocket {
 						   framing the StartupMessage */
 	bool welcome_sent : 1;		/* client: client has been sent the welcome msg */
 	bool protocol_negotiated : 1;	/* client: NegotiateProtocolVersion already sent */
+	bool goaway_negotiated : 1;	/* client: requested the _pq_.goaway protocol extension */
+	bool goaway_sent : 1;		/* client: GoAway has been sent already */
 	bool wait_for_user_conn : 1;	/* client: waiting for auth_conn server connection */
 	bool wait_for_user : 1;		/* client: waiting for auth_conn query results */
 	bool wait_for_auth : 1;		/* client: waiting for external auth (PAM/LDAP) to be completed */
@@ -987,6 +989,19 @@ static inline PgSocket *last_socket(struct StatList *slist)
 	if (statlist_empty(slist))
 		return NULL;
 	return container_of(slist->head.prev, PgSocket, head);
+}
+
+/*
+ * Returns true if the client should be sent a GoAway message, to ask it to
+ * disconnect when convenient. We do that when we are waiting for all clients
+ * to disconnect before shutting down, but only for clients that asked for
+ * such messages using the _pq_.goaway protocol extension.
+ */
+static inline bool client_needs_goaway(PgSocket *client)
+{
+	return cf_shutdown == SHUTDOWN_WAIT_FOR_CLIENTS
+	       && client->goaway_negotiated
+	       && !client->goaway_sent;
 }
 
 

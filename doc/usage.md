@@ -812,6 +812,13 @@ restart of two PgBouncer processes using the following procedure:
 6. Repeat step 3, 4 and 5 for each of the remaining processes, one-by-one
    until you restarted all processes.
 
+Clients that requested the `_pq_.goaway` protocol extension when connecting
+are sent a `GoAway` message when this command is run, which asks them to
+disconnect at a moment that is convenient for them. Such clients take care of
+step 4 themselves. The message is sent right away to clients that are idle,
+and just before the next `ReadyForQuery` to clients that are waiting for a
+response.
+
 
 #### RELOAD
 
