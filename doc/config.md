@@ -244,6 +244,9 @@ thus harder to guess, cancel keys with version 3.2. Very old servers and some
 other software that speaks the PostgreSQL protocol refuse connections that
 request a version they do not know, which is why this is not the default.
 
+With version 3.2 PgBouncer also requests the `_pq_.goaway` protocol extension,
+so that servers can ask it to close a connection (see `server_lifetime`).
+
 This setting only applies to server connections. Clients can always choose
 between version 3.0 and 3.2 themselves, and get a longer cancel key from
 PgBouncer when they use version 3.2.
@@ -770,6 +773,15 @@ than this. Setting it to 0 means the connection is to be used only once,
 then closed. [seconds]
 
 This can also be set per database in the `[databases]` section.
+
+A server can also ask PgBouncer to close a connection before this time is over,
+by sending a `GoAway` message. PostgreSQL 20 and later do so when the server is
+shut down in "smart" mode, and when `pg_goaway_backend()` is called for the
+connection. Servers only send this message if `server_max_protocol_version` is
+set to `3.2`. PgBouncer closes such a connection as soon as it is not linked to
+a client. With session pooling the client is the only one that can release the
+server connection, so there the `GoAway` message is passed on to the client if
+it requested the `_pq_.goaway` protocol extension.
 
 Default: 3600.0
 

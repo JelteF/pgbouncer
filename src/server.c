@@ -119,33 +119,49 @@ const char * kill_pool_logins_server_error(PgPool *pool, PktHdr *errpkt)
 }
 
 /*
- * The server tells us that it does not support the protocol version that we
- * requested. That's fine as long as it offers 3.0 instead, because we only
- * ask for a newer version to allow the server to use what that version added.
- * We never request protocol extensions, so the server cannot list any as
- * unsupported.
+ * The server tells us that it does not support some of the things that we
+ * requested in the startup message. That's fine as long as it offers a
+ * protocol version that we know, because we only ask for a newer version to
+ * allow the server to use what that version added. The only protocol extension
+ * that we request is _pq_.goaway, which we can do without too: such a server
+ * will simply never send us a GoAway.
  */
 static bool handle_negotiate_protocol_version(PgSocket *server, PktHdr *pkt)
 {
 	uint32_t version;
-	uint32_t unsupported_count;
+	uint32_t count;
+	const char *name;
 
 	if (!mbuf_get_uint32be(&pkt->data, &version)
-	    || !mbuf_get_uint32be(&pkt->data, &unsupported_count)) {
-		disconnect_server(server, true, "broken NegotiateProtocolVersion packet");
-		return false;
-	}
+	    || !mbuf_get_uint32be(&pkt->data, &count))
+		goto broken;
 
-	if (version != PKT_STARTUP_V3 || unsupported_count != 0) {
-		slog_error(server, "unexpected protocol negotiation: version=%u.%u unsupported_extensions=%u",
-			   version >> 16, version & 0xFFFF, unsupported_count);
+	if ((version != PKT_STARTUP_V3 && version != PKT_STARTUP_V3_2)
+	    || version > server->protocol_version) {
+		slog_error(server, "unexpected protocol negotiation: version=%u.%u",
+			   version >> 16, version & 0xFFFF);
 		disconnect_server(server, true, "unexpected protocol negotiation");
 		return false;
 	}
-
-	slog_debug(server, "server only supports protocol version 3.0");
+	if (version < server->protocol_version)
+		slog_debug(server, "server only supports protocol version 3.0");
 	server->protocol_version = version;
+
+	for (uint32_t i = 0; i < count; i++) {
+		if (!mbuf_get_string(&pkt->data, &name))
+			goto broken;
+		if (strcmp(name, "_pq_.goaway") != 0) {
+			slog_error(server, "server reported unsupported protocol extension that was not requested: %s", name);
+			disconnect_server(server, true, "unexpected protocol negotiation");
+			return false;
+		}
+		slog_debug(server, "server does not support GoAway");
+	}
 	return true;
+
+broken:
+	disconnect_server(server, true, "broken NegotiateProtocolVersion packet");
+	return false;
 }
 
 /* process packets on server auth phase */
@@ -185,6 +201,7 @@ static bool handle_server_startup(PgSocket *server, PktHdr *pkt)
 		switch (pkt->type) {
 		case PqMsg_ReadyForQuery:
 		case PqMsg_ParameterStatus:
+		case PqMsg_GoAway:
 			/* handle them below */
 			break;
 
@@ -240,6 +257,18 @@ static bool handle_server_startup(PgSocket *server, PktHdr *pkt)
 
 	case PqMsg_ParameterStatus:
 		res = load_parameter(server, pkt, true);
+		break;
+
+	case PqMsg_GoAway:
+		/*
+		 * The server already wants us gone before we are logged in,
+		 * e.g. because it started shutting down while we were
+		 * connecting. We still finish the login, but the connection
+		 * will be closed instead of handed to a client.
+		 */
+		slog_debug(server, "server sent GoAway during login");
+		server->close_needed = true;
+		res = true;
 		break;
 
 	case PqMsg_ReadyForQuery:
@@ -477,6 +506,29 @@ static bool handle_server_work(PgSocket *server, PktHdr *pkt)
 		if (!mbuf_get_char(&pkt->data, &state))
 			return false;
 
+		/*
+		 * If we are waiting for clients to disconnect, then ask the
+		 * client to do so before it gets this ReadyForQuery. That way
+		 * it knows about it by the time it considers its connection to
+		 * be available again. This needs to be done before anything
+		 * below changes state, because we are called again for the same
+		 * packet if the flush cannot complete right now.
+		 */
+		if (client && client->state == CL_ACTIVE && !server->setting_vars
+		    && client_needs_goaway(client)) {
+			bool res;
+
+			if (!sbuf_flush(sbuf))
+				return false;
+			QUEUE_GoAway(res, server, client);
+			if (!res) {
+				disconnect_client(client, true, "out of memory");
+				disconnect_server(server, true, "out of memory");
+				return false;
+			}
+			client->goaway_sent = true;
+		}
+
 		if (!pop_outstanding_request(server, (char[]) {PqMsg_Sync, PqMsg_Query, PqMsg_FunctionCall, '\0'}, &ignore_packet)
 		    && server->query_failed) {
 			if (!clear_outstanding_requests_until(server, (char[]) {PqMsg_Sync, '\0'}))
@@ -499,6 +551,45 @@ static bool handle_server_work(PgSocket *server, PktHdr *pkt)
 		if (!load_parameter(server, pkt, false))
 			return false;
 		break;
+
+	/*
+	 * The server asks us to disconnect when convenient. This message is
+	 * about the connection between us and the server, so it is not
+	 * something to blindly forward to the client.
+	 */
+	case PqMsg_GoAway:
+		slog_debug(server, "server sent GoAway");
+		server->close_needed = true;
+
+		if (!client) {
+			/*
+			 * Nobody is using the connection, so now is a
+			 * convenient moment. Connections that are involved in
+			 * a query cancellation are closed when that is done.
+			 */
+			if (server->state == SV_IDLE || server->state == SV_USED || server->state == SV_TESTED) {
+				disconnect_server(server, true, "server requested disconnect (GoAway)");
+				return false;
+			}
+			sbuf_prepare_skip(sbuf, pkt->len);
+		} else if (connection_pool_mode(server) == POOL_SESSION
+			   && client->state == CL_ACTIVE
+			   && client->goaway_negotiated && !client->goaway_sent) {
+			/*
+			 * With session pooling the server connection is only
+			 * released when the client disconnects. So the client
+			 * is the one that has to act on this request.
+			 */
+			client->goaway_sent = true;
+			sbuf_prepare_send(sbuf, &client->sbuf, pkt->len);
+		} else {
+			/*
+			 * In the other pooling modes the connection is closed
+			 * when the client releases it, see release_server().
+			 */
+			sbuf_prepare_skip(sbuf, pkt->len);
+		}
+		return true;
 
 	/*
 	 * ErrorResponse and NoticeResponse packets currently set ->ready to false.  Correct would

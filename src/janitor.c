@@ -311,6 +311,41 @@ static void pool_client_maint(PgPool *pool)
 	usec_t effective_client_idle_timeout;
 	usec_t effective_query_wait_timeout;
 
+	/*
+	 * When we are waiting for clients to disconnect, ask the ones that
+	 * support it to do so. A client that is waiting for a response gets the
+	 * GoAway just before its next ReadyForQuery, see handle_server_work().
+	 * Here we take care of the clients that are not waiting for anything.
+	 */
+	if (cf_shutdown == SHUTDOWN_WAIT_FOR_CLIENTS) {
+		statlist_for_each_safe(item, &pool->active_client_list, tmp) {
+			bool res;
+
+			client = container_of(item, PgSocket, head);
+			if (!client_needs_goaway(client))
+				continue;
+
+			/*
+			 * We can only send something to a client ourselves when
+			 * we are not in the middle of forwarding a packet from
+			 * its server.
+			 */
+			if (client->link) {
+				SBuf *server_sbuf = &client->link->sbuf;
+
+				if (!sbuf_is_empty(server_sbuf)
+				    || mbuf_avail_for_read(&server_sbuf->extra_packets) > 0)
+					continue;
+			}
+
+			SEND_GoAway(res, client);
+			if (res)
+				client->goaway_sent = true;
+			else
+				disconnect_client(client, false, "failed to send GoAway");
+		}
+	}
+
 	/* force client_idle_timeout */
 	if (cf_client_idle_timeout > 0 || any_user_level_client_timeout_set) {
 		statlist_for_each_safe(item, &pool->active_client_list, tmp) {
