@@ -25,6 +25,7 @@ from tempfile import gettempdir
 import filelock
 import psycopg
 import psycopg.sql
+import pytest
 from psycopg import sql
 
 TEST_DIR = Path(os.path.dirname(os.path.realpath(__file__)))
@@ -194,6 +195,30 @@ PG_SUPPORTS_SCRAM = PG_MAJOR_VERSION >= 10
 # psycopg.Pipeline.is_supported() does not work on rocky:8 in CI, so we create
 # our own check here that works on all our supported systems
 LIBPQ_SUPPORTS_PIPELINING = psycopg.pq.version() >= 140000
+
+# The protocol versions that a client can use, for use with
+# pytest.mark.parametrize. Version 3.2 is skipped if libpq is too old for it.
+PROTOCOL_VERSIONS = [
+    "3.0",
+    pytest.param(
+        "3.2",
+        marks=pytest.mark.skipif(
+            psycopg.pq.version() < 180000,
+            reason="libpq 18+ required for protocol 3.2",
+        ),
+    ),
+]
+
+
+def protocol_version_options(protocol_version):
+    """Returns the connection options that make libpq use this protocol version"""
+    if protocol_version == "3.0":
+        # This is the default, and old libpq versions don't know the options
+        return {}
+    return {
+        "min_protocol_version": protocol_version,
+        "max_protocol_version": protocol_version,
+    }
 
 
 def get_build_feature(config_mak_key, meson_define):

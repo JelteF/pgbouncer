@@ -232,6 +232,24 @@ PgBouncer also uses connections in that manner, thus achieving uniform load.
 
 Default: 0
 
+### server_max_protocol_version
+
+The highest version of the PostgreSQL protocol that PgBouncer requests when it
+connects to a server. This can be `3.0` or `3.2`. A server that does not
+support version 3.2 (PostgreSQL 17 and older) makes PgBouncer fall back to
+version 3.0.
+
+The difference between the two versions is that a server can use longer, and
+thus harder to guess, cancel keys with version 3.2. Very old servers and some
+other software that speaks the PostgreSQL protocol refuse connections that
+request a version they do not know, which is why this is not the default.
+
+This setting only applies to server connections. Clients can always choose
+between version 3.0 and 3.2 themselves, and get a longer cancel key from
+PgBouncer when they use version 3.2.
+
+Default: `3.0`
+
 ### track_extra_parameters
 
 By default, PgBouncer tracks all the parameters that Postgres reports to the

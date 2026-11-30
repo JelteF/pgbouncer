@@ -1090,14 +1090,28 @@ static bool decide_startup_pool(PgSocket *client, PktHdr *pkt)
 		}
 	}
 
+	/*
+	 * Requests for newer versions than 3.2 are negotiated down to 3.2
+	 * below. What we need to remember the version for is that only clients
+	 * that use 3.2 can be given a long cancel key.
+	 */
+	client->protocol_version = pkt->type == PKT_STARTUP_V3 ? PKT_STARTUP_V3 : PKT_STARTUP_V3_2;
+
 	if ((pkt->type == PKT_STARTUP_V3_UNSUPPORTED || unsupported_protocol_extensions_count > 0)
 	    && !client->protocol_negotiated) {
 		PktBuf *buf = pktbuf_dynamic(512);
 		int res;
 
 		client->protocol_negotiated = true;
+
+		/*
+		 * We report the newest version that we support, unless the
+		 * client asked for an older one and we only send this message
+		 * because of its protocol extensions.
+		 */
 		pktbuf_write_NegotiateProtocolVersion(
 			buf,
+			client->protocol_version,
 			unsupported_protocol_extensions_count,
 			unsupported_protocol_extensions.data,
 			unsupported_protocol_extensions.write_pos
@@ -1224,6 +1238,7 @@ static bool handle_client_startup(PgSocket *client, PktHdr *pkt)
 {
 	const char *passwd;
 	const uint8_t *key;
+	unsigned key_len;
 	bool ok;
 	bool is_unix = pga_is_unix(&client->remote_addr);
 
@@ -1305,6 +1320,7 @@ static bool handle_client_startup(PgSocket *client, PktHdr *pkt)
 		disconnect_client(client, true, "old V2 protocol not supported");
 		return false;
 	case PKT_STARTUP_V3_UNSUPPORTED:
+	case PKT_STARTUP_V3_2:
 	case PKT_STARTUP_V3:
 		/* require SSL except on unix socket */
 		if (client_accept_sslmode >= SSLMODE_REQUIRE && !client->sbuf.tls && !is_unix) {
@@ -1433,9 +1449,13 @@ static bool handle_client_startup(PgSocket *client, PktHdr *pkt)
 		}
 		break;
 	case PKT_CANCEL:
-		if (mbuf_avail_for_read(&pkt->data) == BACKENDKEY_LEN
-		    && mbuf_get_bytes(&pkt->data, BACKENDKEY_LEN, &key)) {
-			memcpy(client->cancel_key, key, BACKENDKEY_LEN);
+		key_len = mbuf_avail_for_read(&pkt->data);
+		if (key_len >= BACKENDKEY_LEN && key_len <= MAX_BACKENDKEY_LEN
+		    && mbuf_get_bytes(&pkt->data, key_len, &key)) {
+			if (!store_cancel_key(client, key, key_len)) {
+				disconnect_client(client, false, "out of memory");
+				return false;
+			}
 			accept_cancel_request(client);
 		} else {
 			disconnect_client(client, false, "bad cancel request");

@@ -251,7 +251,8 @@ enum auth_type {
 /* type codes for weird pkts */
 #define PKT_STARTUP_V2  0x20000
 #define PKT_STARTUP_V3  0x30000
-#define PKT_STARTUP_V3_UNSUPPORTED 0x30001
+#define PKT_STARTUP_V3_2  0x30002
+#define PKT_STARTUP_V3_UNSUPPORTED 0x30003
 #define PKT_STARTUP_V4  0x40000
 #define PKT_CANCEL      80877102
 #define PKT_SSLREQ      80877103
@@ -263,6 +264,20 @@ enum auth_type {
 #define POOL_INHERIT    3
 
 #define BACKENDKEY_LEN  8
+
+/*
+ * Since protocol version 3.2 the secret key in BackendKeyData can be up to 256
+ * bytes long, instead of always being 4 bytes. Like BACKENDKEY_LEN this
+ * includes the 4 bytes of the process ID.
+ */
+#define MAX_BACKENDKEY_LEN  (4 + 256)
+
+/*
+ * The number of bytes that we add to the cancel keys of clients that use
+ * protocol version 3.2. This makes their secret key 32 bytes long, which is
+ * what PostgreSQL uses too.
+ */
+#define CLIENT_CANCEL_KEY_EXTRA_LEN  28
 
 /* buffer size for startup noise */
 #define STARTUP_BUF     1024
@@ -735,6 +750,14 @@ struct PgSocket {
 	 * the outstanding requests until the next Sync */
 	bool query_failed : 1;
 
+	/*
+	 * The protocol version that is used on this connection, as one of the
+	 * PKT_STARTUP_V3* constants. For a server this is the version that we
+	 * requested, until the server tells us that it only supports an older
+	 * one.
+	 */
+	uint32_t protocol_version;
+
 	ReplicationType replication;	/* If this is a replication connection */
 	char *startup_options;	/* only tracked for replication connections */
 
@@ -745,6 +768,19 @@ struct PgSocket {
 	usec_t wait_start;	/* client: waiting start moment */
 
 	uint8_t cancel_key[BACKENDKEY_LEN];	/* client: generated, server: remote */
+
+	/*
+	 * The part of the cancel key that comes after the first BACKENDKEY_LEN
+	 * bytes that are stored in cancel_key. Only cancel keys of protocol
+	 * version 3.2 can be that long, so this is allocated on demand instead
+	 * of making every socket bigger.
+	 *
+	 * Keeping the first bytes in cancel_key in all cases means that
+	 * everything that peering stores in there is in the same place for
+	 * both kinds of keys.
+	 */
+	uint8_t *cancel_key_extra;
+	uint16_t cancel_key_extra_len;
 	struct StatList canceling_clients;	/* clients trying to cancel the query on this connection */
 	PgSocket *canceled_server;	/* server that is being canceled by this request */
 
@@ -857,6 +893,7 @@ extern usec_t cf_server_check_delay;
 extern int cf_server_fast_close;
 extern usec_t cf_server_connect_timeout;
 extern usec_t cf_server_login_retry;
+extern int cf_server_max_protocol_version;
 extern usec_t cf_query_timeout;
 extern usec_t cf_query_wait_timeout;
 extern usec_t cf_cancel_wait_timeout;

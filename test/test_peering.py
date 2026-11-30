@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import psycopg
 import pytest
 
-from .utils import LINUX, Bouncer
+from .utils import LINUX, PROTOCOL_VERSIONS, Bouncer, protocol_version_options
 
 if not LINUX:
     pytest.skip(allow_module_level=True, reason="peering tests require so_reuseport")
@@ -37,8 +37,12 @@ async def peers(pg, tmp_path):
     await asyncio.gather(*[p.cleanup() for p in peers.values()])
 
 
-def test_peering_without_own_index(peers):
-    with peers[1].cur() as cur, ThreadPoolExecutor(max_workers=2) as pool:
+@pytest.mark.parametrize("protocol_version", PROTOCOL_VERSIONS)
+def test_peering_without_own_index(peers, protocol_version):
+    with (
+        peers[1].cur(**protocol_version_options(protocol_version)) as cur,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
         for _ in range(10):
             query = pool.submit(cur.execute, "select pg_sleep(5)")
             time.sleep(0.5)

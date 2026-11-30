@@ -118,6 +118,36 @@ const char * kill_pool_logins_server_error(PgPool *pool, PktHdr *errpkt)
 	return msg;
 }
 
+/*
+ * The server tells us that it does not support the protocol version that we
+ * requested. That's fine as long as it offers 3.0 instead, because we only
+ * ask for a newer version to allow the server to use what that version added.
+ * We never request protocol extensions, so the server cannot list any as
+ * unsupported.
+ */
+static bool handle_negotiate_protocol_version(PgSocket *server, PktHdr *pkt)
+{
+	uint32_t version;
+	uint32_t unsupported_count;
+
+	if (!mbuf_get_uint32be(&pkt->data, &version)
+	    || !mbuf_get_uint32be(&pkt->data, &unsupported_count)) {
+		disconnect_server(server, true, "broken NegotiateProtocolVersion packet");
+		return false;
+	}
+
+	if (version != PKT_STARTUP_V3 || unsupported_count != 0) {
+		slog_error(server, "unexpected protocol negotiation: version=%u.%u unsupported_extensions=%u",
+			   version >> 16, version & 0xFFFF, unsupported_count);
+		disconnect_server(server, true, "unexpected protocol negotiation");
+		return false;
+	}
+
+	slog_debug(server, "server only supports protocol version 3.0");
+	server->protocol_version = version;
+	return true;
+}
+
 /* process packets on server auth phase */
 static bool handle_server_startup(PgSocket *server, PktHdr *pkt)
 {
@@ -125,6 +155,7 @@ static bool handle_server_startup(PgSocket *server, PktHdr *pkt)
 	const char *msg;
 	bool res = false;
 	const uint8_t *ckey;
+	unsigned ckey_len;
 
 	if (incomplete_pkt(pkt)) {
 		if (pkt->len > (unsigned) cf_sbuf_len) {
@@ -238,12 +269,22 @@ static bool handle_server_startup(PgSocket *server, PktHdr *pkt)
 	/* ignorable packets */
 
 	case PqMsg_BackendKeyData:
-		if (!mbuf_get_bytes(&pkt->data, BACKENDKEY_LEN, &ckey)) {
+		ckey_len = mbuf_avail_for_read(&pkt->data);
+		if (ckey_len < BACKENDKEY_LEN || ckey_len > MAX_BACKENDKEY_LEN
+		    || (ckey_len != BACKENDKEY_LEN && server->protocol_version < PKT_STARTUP_V3_2)
+		    || !mbuf_get_bytes(&pkt->data, ckey_len, &ckey)) {
 			disconnect_server(server, true, "bad cancel key");
 			return false;
 		}
-		memcpy(server->cancel_key, ckey, BACKENDKEY_LEN);
+		if (!store_cancel_key(server, ckey, ckey_len)) {
+			disconnect_server(server, true, "out of memory");
+			return false;
+		}
 		res = true;
+		break;
+
+	case PqMsg_NegotiateProtocolVersion:
+		res = handle_negotiate_protocol_version(server, pkt);
 		break;
 
 	case PqMsg_NoticeResponse:

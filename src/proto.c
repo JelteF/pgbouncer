@@ -103,8 +103,10 @@ bool get_header(struct MBuf *data, PktHdr *pkt)
 			type = PKT_SSLREQ;
 		} else if (code == PKT_GSSENCREQ) {
 			type = PKT_GSSENCREQ;
-		} else if (code >= PKT_STARTUP_V3 && code < PKT_STARTUP_V3_UNSUPPORTED) {
+		} else if (code >= PKT_STARTUP_V3 && code < PKT_STARTUP_V3_2) {
 			type = PKT_STARTUP_V3;
+		} else if (code == PKT_STARTUP_V3_2) {
+			type = PKT_STARTUP_V3_2;
 		} else if (code >= PKT_STARTUP_V3_UNSUPPORTED && code < PKT_STARTUP_V4) {
 			type = PKT_STARTUP_V3_UNSUPPORTED;
 		} else if (code == PKT_STARTUP_V2) {
@@ -425,7 +427,24 @@ bool welcome_client(PgSocket *client)
 	 */
 	client->cancel_key[0] &= 0x7F;
 
-	pktbuf_write_BackendKeyData(msg, client->cancel_key);
+	/*
+	 * Clients that use protocol version 3.2 get a longer key, which makes
+	 * it infeasible to guess. The extra bytes are simply appended to the
+	 * key that a 3.0 client would get, so that the peer id and TTL are
+	 * found in the same place for both.
+	 */
+	if (client->protocol_version >= PKT_STARTUP_V3_2 && !client->cancel_key_extra) {
+		client->cancel_key_extra = malloc(CLIENT_CANCEL_KEY_EXTRA_LEN);
+		if (!client->cancel_key_extra) {
+			disconnect_client(client, true, "out of memory");
+			return false;
+		}
+		client->cancel_key_extra_len = CLIENT_CANCEL_KEY_EXTRA_LEN;
+	}
+	if (client->cancel_key_extra)
+		get_random_bytes(client->cancel_key_extra, client->cancel_key_extra_len);
+
+	pktbuf_write_BackendKeyData(msg, client);
 
 	if (!(strcmp(cf_login_notify_message, "") == 0)) {
 		pktbuf_write_Notice(
@@ -758,7 +777,8 @@ bool send_startup_message(PgSocket *server)
 	PktBuf *pkt = pktbuf_temp();
 	PgSocket *client = NULL;
 
-	pktbuf_start_packet(pkt, PKT_STARTUP_V3);
+	server->protocol_version = cf_server_max_protocol_version;
+	pktbuf_start_packet(pkt, server->protocol_version);
 	pktbuf_put_bytes(pkt, db->startup_params->buf, db->startup_params->write_pos);
 
 	/*
