@@ -78,6 +78,7 @@ PgCredentials * find_or_add_new_global_credentials(const char *name, const char 
 
 PgCredentials * add_pam_credentials(const char *name) _MUSTCHECK;
 
+bool store_cancel_key(PgSocket *sk, const uint8_t *key, unsigned len) _MUSTCHECK;
 void accept_cancel_request(PgSocket *req);
 void forward_cancel_request(PgSocket *server);
 

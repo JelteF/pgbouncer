@@ -93,18 +93,23 @@ void pktbuf_write_ExtQuery(PktBuf *buf, const char *query, int nargs, ...);
 #define pktbuf_write_CommandComplete(buf, desc) \
 	pktbuf_write_generic(buf, PqMsg_CommandComplete, "s", desc)
 
-#define pktbuf_write_BackendKeyData(buf, key) \
-	pktbuf_write_generic(buf, PqMsg_BackendKeyData, "b", key, 8)
+/*
+ * The functions for cancel keys take the socket that the key is stored in,
+ * because a key consists of two parts: cancel_key and cancel_key_extra.
+ */
+#define pktbuf_write_BackendKeyData(buf, sk) \
+	pktbuf_write_generic(buf, PqMsg_BackendKeyData, "bb", (sk)->cancel_key, BACKENDKEY_LEN, (sk)->cancel_key_extra, (int) (sk)->cancel_key_extra_len)
 
-#define pktbuf_write_CancelRequest(buf, key) \
-	pktbuf_write_generic(buf, PKT_CANCEL, "b", key, 8)
+#define pktbuf_write_CancelRequest(buf, key_sk) \
+	pktbuf_write_generic(buf, PKT_CANCEL, "bb", (key_sk)->cancel_key, BACKENDKEY_LEN, (key_sk)->cancel_key_extra, (int) (key_sk)->cancel_key_extra_len)
 
 #define pktbuf_write_NegotiateProtocolVersion( \
 		buf, \
+		version, \
 		unsupported_protocol_extensions_count, \
 		unsupported_protocol_extensions_bytes, \
 		unsupported_protocol_extensions_bytes_length) \
-	pktbuf_write_generic(buf, PqMsg_NegotiateProtocolVersion, "iib", PKT_STARTUP_V3, unsupported_protocol_extensions_count, unsupported_protocol_extensions_bytes, unsupported_protocol_extensions_bytes_length)
+	pktbuf_write_generic(buf, PqMsg_NegotiateProtocolVersion, "iib", version, unsupported_protocol_extensions_count, unsupported_protocol_extensions_bytes, unsupported_protocol_extensions_bytes_length)
 
 #define pktbuf_write_PasswordMessage(buf, psw) \
 	pktbuf_write_generic(buf, PqMsg_PasswordMessage, "s", psw)
@@ -174,8 +179,8 @@ void pktbuf_write_ExtQuery(PktBuf *buf, const char *query, int nargs, ...);
 #define SEND_ReadyForQuery(res, sk) \
 	SEND_wrap(8, pktbuf_write_ReadyForQuery, res, sk)
 
-#define SEND_CancelRequest(res, sk, key) \
-	SEND_wrap(16, pktbuf_write_CancelRequest, res, sk, key)
+#define SEND_CancelRequest(res, sk, key_sk) \
+	SEND_wrap(8 + MAX_BACKENDKEY_LEN, pktbuf_write_CancelRequest, res, sk, key_sk)
 
 #define SEND_PasswordMessage(res, sk, psw) \
 	SEND_wrap(MAX_PASSWORD + 8, pktbuf_write_PasswordMessage, res, sk, psw)

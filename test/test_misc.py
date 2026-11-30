@@ -598,8 +598,8 @@ async def test_host_list_dummy(bouncer):
         await bouncer.asleep(1, dbname="hostlist2", times=2)
 
 
-def _send_startup_message(bouncer, parameters):
-    payload = struct.pack("!I", 0x30000) + parameters
+def _send_startup_message(bouncer, parameters, protocol_version=0x30000):
+    payload = struct.pack("!I", protocol_version) + parameters
 
     with socket.create_connection((bouncer.host, bouncer.port)) as sock:
         sock.sendall(struct.pack("!I", len(payload) + 4) + payload)
@@ -640,8 +640,59 @@ def test_second_startup_message_rejected(bouncer, database):
             assert b"client re-sent startup pkt" in message
 
 
-def test_protocol_extension_negotiation(bouncer):
-    protocol_version = 0x30000
+@pytest.mark.parametrize(
+    "requested_version,negotiated_version",
+    [
+        (0x30000, None),
+        (0x30002, None),
+        # Versions that we don't know are negotiated down to the newest one
+        # that we do know.
+        (0x30003, 0x30002),
+        (0x30063, 0x30002),
+    ],
+)
+def test_protocol_version_negotiation(bouncer, requested_version, negotiated_version):
+    parameters = b"\0".join((b"user", b"puser1", b"database", b"p0", b"", b""))
+    message_type, message = _send_startup_message(
+        bouncer, parameters, requested_version
+    )
+
+    if negotiated_version is None:
+        # AuthenticationOk, without a NegotiateProtocolVersion before it
+        assert message_type == b"R"
+        return
+
+    assert message_type == b"v"
+    assert struct.unpack("!II", message) == (negotiated_version, 0)
+
+
+@pytest.mark.parametrize(
+    "protocol_version,cancel_key_length",
+    [
+        # 4 bytes of process ID and 4 bytes of secret key
+        (0x30000, 8),
+        # 3.2 allows for longer secret keys, which we then use
+        (0x30002, 36),
+    ],
+)
+def test_cancel_key_length(bouncer, protocol_version, cancel_key_length):
+    parameters = b"\0".join((b"user", b"puser1", b"database", b"p0", b"", b""))
+    payload = struct.pack("!I", protocol_version) + parameters
+
+    with socket.create_connection((bouncer.host, bouncer.port)) as sock:
+        sock.sendall(struct.pack("!I", len(payload) + 4) + payload)
+        with sock.makefile("rb") as stream:
+            message_type = None
+            cancel_key = b""
+            while message_type != b"Z":
+                message_type, message = _read_message(stream)
+                if message_type == b"K":
+                    cancel_key = message
+            assert len(cancel_key) == cancel_key_length
+
+
+@pytest.mark.parametrize("protocol_version", [0x30000, 0x30002])
+def test_protocol_extension_negotiation(bouncer, protocol_version):
     extension = b"_pq_.test_protocol_negotiation"
     parameters = (
         b"\0".join(
@@ -657,7 +708,7 @@ def test_protocol_extension_negotiation(bouncer):
         )
         + b"\0"
     )
-    message_type, message = _send_startup_message(bouncer, parameters)
+    message_type, message = _send_startup_message(bouncer, parameters, protocol_version)
 
     assert message_type == b"v"
     negotiated_version, extension_count = struct.unpack("!II", message[:8])

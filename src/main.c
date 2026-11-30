@@ -160,6 +160,7 @@ usec_t cf_server_lifetime;
 usec_t cf_server_idle_timeout;
 usec_t cf_server_connect_timeout;
 usec_t cf_server_login_retry;
+int cf_server_max_protocol_version;
 usec_t cf_query_timeout;
 usec_t cf_query_wait_timeout;
 usec_t cf_cancel_wait_timeout;
@@ -247,6 +248,12 @@ const struct CfLookup sslmode_map[] = {
 	{ NULL }
 };
 
+static const struct CfLookup protocol_version_map[] = {
+	{ "3.0", PKT_STARTUP_V3 },
+	{ "3.2", PKT_STARTUP_V3_2 },
+	{ NULL }
+};
+
 const struct CfLookup load_balance_hosts_map[] = {
 	{ "disable", LOAD_BALANCE_HOSTS_DISABLE },
 	{ "round-robin", LOAD_BALANCE_HOSTS_ROUND_ROBIN },
@@ -326,6 +333,7 @@ static const struct CfKey bouncer_params [] = {
 	CF_ABS("server_idle_timeout", CF_TIME_USEC, cf_server_idle_timeout, 0, "600"),
 	CF_ABS("server_lifetime", CF_TIME_USEC, cf_server_lifetime, 0, "3600"),
 	CF_ABS("server_login_retry", CF_TIME_USEC, cf_server_login_retry, 0, "15"),
+	CF_ABS("server_max_protocol_version", CF_LOOKUP(protocol_version_map), cf_server_max_protocol_version, 0, "3.0"),
 	CF_ABS("server_reset_query", CF_STR, cf_server_reset_query, 0, "DISCARD ALL"),
 	CF_ABS("server_reset_query_always", CF_INT, cf_server_reset_query_always, 0, "0"),
 	CF_ABS("server_round_robin", CF_INT, cf_server_round_robin, 0, "0"),

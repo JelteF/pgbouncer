@@ -4,9 +4,24 @@ from concurrent.futures import ThreadPoolExecutor
 import psycopg
 import pytest
 
+from .utils import PROTOCOL_VERSIONS, protocol_version_options
 
-def test_cancel(bouncer):
-    with bouncer.cur(dbname="p3") as cur, ThreadPoolExecutor(max_workers=2) as pool:
+
+# Cancel keys of protocol version 3.2 are much longer than the ones of version
+# 3.0, both the ones that PgBouncer sends to clients and the ones that it
+# receives from servers that support that version (PostgreSQL 18+). Older
+# servers make PgBouncer fall back to version 3.0.
+@pytest.mark.parametrize("server_max_protocol_version", ["3.0", "3.2"])
+@pytest.mark.parametrize("client_protocol_version", PROTOCOL_VERSIONS)
+def test_cancel(bouncer, server_max_protocol_version, client_protocol_version):
+    bouncer.admin(f"set server_max_protocol_version='{server_max_protocol_version}'")
+
+    with (
+        bouncer.cur(
+            dbname="p3", **protocol_version_options(client_protocol_version)
+        ) as cur,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
         query = pool.submit(cur.execute, "select pg_sleep(5)")
 
         time.sleep(1)

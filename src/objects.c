@@ -191,6 +191,7 @@ void init_caches(void)
 static void client_free(PgSocket *client)
 {
 	free_client_prepared_statements(client);
+	free(client->cancel_key_extra);
 	varcache_clean(&client->vars);
 	slab_free(var_list_cache, client->vars.var_list);
 	slab_free(client_cache, client);
@@ -212,6 +213,7 @@ static void server_free(PgSocket *server)
 
 	free_server_prepared_statements(server);
 	free(server->host);
+	free(server->cancel_key_extra);
 	varcache_clean(&server->vars);
 	slab_free(var_list_cache, server->vars.var_list);
 	slab_free(server_cache, server);
@@ -2096,6 +2098,39 @@ bool finish_client_login(PgSocket *client)
 	return true;
 }
 
+/*
+ * Stores a cancel key that was received from the other side of the socket: a
+ * BackendKeyData from a server, or a CancelRequest from a client. Returns
+ * false if out of memory.
+ */
+bool store_cancel_key(PgSocket *sk, const uint8_t *key, unsigned len)
+{
+	Assert(len >= BACKENDKEY_LEN && len <= MAX_BACKENDKEY_LEN);
+	Assert(sk->cancel_key_extra == NULL);
+
+	memcpy(sk->cancel_key, key, BACKENDKEY_LEN);
+	if (len == BACKENDKEY_LEN)
+		return true;
+
+	sk->cancel_key_extra = malloc(len - BACKENDKEY_LEN);
+	if (!sk->cancel_key_extra)
+		return false;
+	memcpy(sk->cancel_key_extra, key + BACKENDKEY_LEN, len - BACKENDKEY_LEN);
+	sk->cancel_key_extra_len = len - BACKENDKEY_LEN;
+	return true;
+}
+
+static bool cancel_key_matches(PgSocket *client, PgSocket *req)
+{
+	if (memcmp(client->cancel_key, req->cancel_key, BACKENDKEY_LEN) != 0)
+		return false;
+	if (client->cancel_key_extra_len != req->cancel_key_extra_len)
+		return false;
+	if (client->cancel_key_extra_len == 0)
+		return true;
+	return memcmp(client->cancel_key_extra, req->cancel_key_extra, client->cancel_key_extra_len) == 0;
+}
+
 static void accept_cancel_request_for_peer(int peer_id, PgSocket *req)
 {
 	PgDatabase *peer = NULL;
@@ -2191,14 +2226,14 @@ void accept_cancel_request(PgSocket *req)
 		pool = container_of(pitem, PgPool, head);
 		statlist_for_each(citem, &pool->active_client_list) {
 			client = container_of(citem, PgSocket, head);
-			if (memcmp(client->cancel_key, req->cancel_key, 8) == 0) {
+			if (cancel_key_matches(client, req)) {
 				main_client = client;
 				goto found;
 			}
 		}
 		statlist_for_each(citem, &pool->waiting_client_list) {
 			client = container_of(citem, PgSocket, head);
-			if (memcmp(client->cancel_key, req->cancel_key, 8) == 0) {
+			if (cancel_key_matches(client, req)) {
 				main_client = client;
 				goto found;
 			}
@@ -2291,9 +2326,9 @@ void forward_cancel_request(PgSocket *server)
 	}
 
 	if (forwarding_to_peer) {
-		SEND_CancelRequest(res, server, req->cancel_key);
+		SEND_CancelRequest(res, server, req);
 	} else {
-		SEND_CancelRequest(res, server, req->canceled_server->cancel_key);
+		SEND_CancelRequest(res, server, req->canceled_server);
 	}
 	if (!res) {
 		slog_warning(req, "sending cancel request failed: %s", strerror(errno));
