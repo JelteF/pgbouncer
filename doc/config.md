@@ -1467,9 +1467,9 @@ requested value, PgBouncer rejects the server connection. `prefer-standby` is
 not supported.
 
 With multiple hosts, a server that does not satisfy `target_session_attrs`
-counts as a failed connection attempt. PgBouncer waits `server_login_retry`
-before attempting the next host. Lower `server_login_retry` from its 15-second
-default if you need faster retries after a target mismatch.
+counts as a failed connection attempt, so PgBouncer moves on to the next host
+right away. Only when none of the hosts satisfies it does PgBouncer wait
+`server_login_retry` before trying them again.
 
 The check occurs when a server connection is established. PgBouncer does not
 re-evaluate an admitted connection if its reported status later changes.

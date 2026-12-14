@@ -334,19 +334,13 @@ static bool handle_server_startup(PgSocket *server, PktHdr *pkt)
 
 		if (!server_matches_target_session_attrs(server)) {
 			PgPool *pool = server->pool;
-			bool had_login_failure = pool->last_login_failed;
-			char last_connect_failed_message[sizeof(pool->last_connect_failed_message)];
 
-			/* Keep any earlier real failure message when caching the mismatch. */
-			safe_strcpy(last_connect_failed_message, pool->last_connect_failed_message, sizeof(last_connect_failed_message));
 			/* Keep a replication client waiting for the next candidate. */
 			if (server->replication && server->link) {
 				server->link->link = NULL;
 				server->link = NULL;
 			}
 			disconnect_server(server, true, "server does not satisfy target_session_attrs");
-			if (had_login_failure)
-				safe_strcpy(pool->last_connect_failed_message, last_connect_failed_message, sizeof(pool->last_connect_failed_message));
 
 			/* Do not publish startup parameters from a rejected server. */
 			if (!pool->welcome_msg_ready) {

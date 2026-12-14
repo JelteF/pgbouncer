@@ -249,3 +249,4 @@ def pg_reset(pg):
         pg.reload()
 
     yield
+    pg.run_cleanups()

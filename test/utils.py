@@ -795,6 +795,19 @@ class Postgres(QueryRunner):
         self.connections = {}
         self.cursors = {}
         self.restarted = False
+        self.cleanup_queries = []
+
+    def register_cleanup(self, query):
+        """Runs query at the end of the current test, even if the test fails
+
+        Queries run in reverse order of registration, so a later change is
+        undone before an earlier one it might depend on.
+        """
+        self.cleanup_queries.append(query)
+
+    def run_cleanups(self):
+        while self.cleanup_queries:
+            self.sql(self.cleanup_queries.pop())
 
     def initdb(self):
         run(

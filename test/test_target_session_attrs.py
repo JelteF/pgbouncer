@@ -88,7 +88,6 @@ def target_replica(pg, tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def target_retry_settings(bouncer):
-    bouncer.admin("SET server_login_retry=1")
     bouncer.admin("SET client_login_timeout=5")
 
 
@@ -195,17 +194,15 @@ async def test_target_session_attrs_default_any_uses_both_servers(
 )
 def test_target_session_attrs_read_only_primary(bouncer, pg):
     pg.sql("ALTER DATABASE p0 SET default_transaction_read_only=on")
-    try:
-        assert selected_role(bouncer, "tsa_read_only_primary") is False
-        assert selected_role(bouncer, "tsa_primary_read_only") is False
-        bouncer.admin("SET client_login_timeout=2")
-        with pytest.raises(
-            psycopg.OperationalError,
-            match=r"client_login_timeout \(server down\)",
-        ):
-            bouncer.test(dbname="tsa_read_write_primary", connect_timeout=10)
-    finally:
-        pg.sql("ALTER DATABASE p0 RESET default_transaction_read_only")
+    pg.register_cleanup("ALTER DATABASE p0 RESET default_transaction_read_only")
+    assert selected_role(bouncer, "tsa_read_only_primary") is False
+    assert selected_role(bouncer, "tsa_primary_read_only") is False
+    bouncer.admin("SET client_login_timeout=2")
+    with pytest.raises(
+        psycopg.OperationalError,
+        match=r"client_login_timeout \(server down\)",
+    ):
+        bouncer.test(dbname="tsa_read_write_primary", connect_timeout=10)
 
 
 @pytest.mark.skipif(
@@ -269,24 +266,54 @@ def terminate_idle_server(bouncer, pg, dbname):
 
 
 @requires_replica
+@pytest.mark.parametrize("dbname", ["tsa_retry_primary", "tsa_mixed_failure"])
+async def test_target_mismatch_tries_next_host_without_backoff(
+    bouncer, target_replica, pg, dbname
+):
+    terminate_idle_server(bouncer, pg, dbname)
+
+    with bouncer.log_contains("backing off for server_login_retry", times=0):
+        start = time.monotonic()
+        results = await asyncio.gather(
+            bouncer.asql(
+                "SELECT pg_is_in_recovery()", dbname=dbname, connect_timeout=10
+            ),
+            bouncer.asql(
+                "SELECT pg_is_in_recovery()", dbname=dbname, connect_timeout=10
+            ),
+        )
+        assert time.monotonic() - start < 5
+    assert results == [[(False,)], [(False,)]]
+
+
+@requires_replica
 async def test_target_mismatch_fast_fails_later_client(bouncer, target_replica, pg):
-    bouncer.admin("SET server_login_retry=2")
-    bouncer.admin("SET client_login_timeout=8")
-    terminate_idle_server(bouncer, pg, "tsa_retry_primary")
+    # Clients only fast-fail once the pool has a welcome message, so first
+    # connect while the primary still matches.
+    terminate_idle_server(bouncer, pg, "tsa_read_write")
+    pg.sql("ALTER DATABASE p0 SET default_transaction_read_only=on")
+    pg.register_cleanup("ALTER DATABASE p0 RESET default_transaction_read_only")
+    # The pool already has a welcome message, so the first client gets past
+    # login and waits for a server as a query instead.
+    bouncer.admin("SET query_wait_timeout=3")
     log_offset = bouncer.log_path.stat().st_size
 
-    first = bouncer.asql(
-        "SELECT pg_is_in_recovery()", dbname="tsa_retry_primary", connect_timeout=10
+    first = asyncio.ensure_future(
+        bouncer.asql(
+            "SELECT pg_is_in_recovery()",
+            dbname="tsa_read_write",
+            connect_timeout=10,
+        )
     )
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         with bouncer.log_path.open() as log:
             log.seek(log_offset)
-            if "server does not satisfy target_session_attrs" in log.read():
+            if "backing off for server_login_retry" in log.read():
                 break
         await asyncio.sleep(0.05)
     else:
-        pytest.fail("target mismatch was not logged")
+        pytest.fail("back-off after target mismatch on every host was not logged")
 
     with pytest.raises(
         psycopg.OperationalError,
@@ -297,48 +324,11 @@ async def test_target_mismatch_fast_fails_later_client(bouncer, target_replica, 
     ):
         await bouncer.asql(
             "SELECT pg_is_in_recovery()",
-            dbname="tsa_retry_primary",
+            dbname="tsa_read_write",
             connect_timeout=10,
         )
-    assert await first == [(False,)]
-
-
-@requires_replica
-async def test_target_mismatch_preserves_real_connection_failure(
-    bouncer, target_replica, pg
-):
-    bouncer.admin("SET server_login_retry=1")
-    bouncer.admin("SET client_login_timeout=8")
-    terminate_idle_server(bouncer, pg, "tsa_mixed_failure")
-    log_offset = bouncer.log_path.stat().st_size
-
-    first = bouncer.asql(
-        "SELECT pg_is_in_recovery()", dbname="tsa_mixed_failure", connect_timeout=10
-    )
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        with bouncer.log_path.open() as log:
-            log.seek(log_offset)
-            content = log.read()
-        if (
-            "connect failed" in content
-            and "server does not satisfy target_session_attrs" in content
-        ):
-            break
-        await asyncio.sleep(0.05)
-    else:
-        pytest.fail("login failure followed by target mismatch was not logged")
-
-    with pytest.raises(
-        psycopg.OperationalError,
-        match=r"server login has been failing, cached error: connect failed",
-    ):
-        await bouncer.asql(
-            "SELECT pg_is_in_recovery()",
-            dbname="tsa_mixed_failure",
-            connect_timeout=10,
-        )
-    assert await first == [(False,)]
+    with pytest.raises(psycopg.OperationalError, match=r"query_wait_timeout"):
+        await first
 
 
 @requires_replica
@@ -380,7 +370,6 @@ def test_target_session_attrs_reload_replaces_server(bouncer, target_replica):
     assert replacements == 1
     bouncer.ini_path.write_text(updated)
     bouncer.admin("RELOAD")
-    bouncer.admin("SET server_login_retry=1")
     bouncer.admin("SET client_login_timeout=5")
 
     database = next(
